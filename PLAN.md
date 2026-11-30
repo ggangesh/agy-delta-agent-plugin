@@ -358,7 +358,8 @@ today, so a later reader does not have to rediscover it.
 | **Subagent child threads** | Subagents show up as ordinary tool calls, if at all. | AGY 1.5.20 advertises no `subagents` capability. |
 | **Session identity hardening** | State files are named by a sanitised external id, so two ids that differ only in punctuation would collide. | Needs a hashed suffix and a migration; AGY session ids are UUID-like, so this is a real-but-rare collision, not a live bug. |
 | **Bounded outbox** | The queue is unbounded; a Delta outage while AGY keeps working grows it. | Truncating records would lose conversation, so the right answer is a documented limit and a warning, not a drop. |
-| **Update notice, Windows, packaging** | `npm link` only; no self-update or installer. | P4 polish. |
+| **ACP Registry listing** | `registry/agy-delta/` passes the registry's schema, id, version, icon and npm checks, and its auth check on a machine with `agy` installed. It cannot pass on registry CI: the check launches the entry with a fresh `HOME` and no `agy`, and a proxy must forward `initialize` to its successor before answering, so it replies `-32000 agy acp connection closed`. | Needs a registry or client concept for a proxy, or an accepted entry documented as requiring `agy` and `delta`; the entry is prepared and the proposal is drafted, not filed. |
+| **Update notice, Windows, packaging** | Published as `agy-delta` on npm (`dist/` build); no self-update, installer or Windows check. | P4 polish. |
 
 Worktree attachment is implemented, following the Claude Code plugin (`hooks/sharing/checkout.ts`):
 `worktree create` → `worktree attach --thread` → `worktree mount --existing-checkout`, mounted for
