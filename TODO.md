@@ -26,8 +26,12 @@ TypeScript ground work (**D3**), and the runtime investigation behind choosing N
 - [x] `/delta status` reports the model Antigravity chose, including mid-session switches (`PLAN.md` F27).
 - [x] Publishable package: `dist/` build (an npm install cannot run the TypeScript sources, F28),
   `LICENSE`, and a test that keeps `src/version.ts` equal to `package.json`.
-- [ ] Publish to npm and make the repository public — both need the owner's account, and both are
-  prerequisites for proposing the plugin in the ACP Registry (see `PLAN.md` §9).
+- [x] Published to npm as `agy-delta@0.1.0` — the artifact an editor installs and a registry entry
+  would point at. Verified by packing from the registry, installing into a temporary prefix, and
+  running `version`, `doctor` and an `initialize` handshake.
+- [x] Repository is public, so the `LICENSE` blob a registry entry cites as `license_url` resolves.
+- [ ] Still needed for the ACP Registry: proxy support on their side. The auth check launches the
+  agent in a sandbox with no `agy`, so a proxy entry cannot pass. Proposal drafted, not filed.
 - [ ] Join flow, `session/load` history import, permission relay, `/delta share` on real Delta.
 - [ ] Run it in a real editor (Zed `agent_servers`) and compare with `delta thread show`.
 - [ ] Session identity by hash, bounded outbox queue (`PLAN.md` §9 — deliberately not done).

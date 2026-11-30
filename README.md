@@ -26,9 +26,10 @@ npm install -g agy-delta
 agy-delta doctor
 ```
 
-Editors launch the installed command rather than importing anything, so no configuration lives
-inside the package; see [Use it from an editor](#use-it-from-an-editor) for the `agent_servers`
-entry. An unscoped global install needs no `--prefix`; if the global prefix is root-owned, use
+Published as [`agy-delta` on npm](https://www.npmjs.com/package/agy-delta). Editors launch the
+installed command rather than importing anything, so no configuration lives inside the package; see
+[Use it from an editor](#use-it-from-an-editor) for the `agent_servers` entry. An unscoped global
+install needs no `--prefix`; if the global prefix is root-owned, use
 `npm_config_prefix="$HOME/.local" npm install -g agy-delta` rather than `sudo`.
 
 ### Working on this repository
