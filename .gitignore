@@ -2,3 +2,5 @@ node_modules/
 dist/
 *.log
 .delta/
+# Local drafts and notes that must not reach the public repository.
+drafts/
