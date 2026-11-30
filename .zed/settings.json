@@ -1,0 +1,17 @@
+// Nothing in this repository is Angular, but the installed Zed "Angular" extension
+// (nathansbradshaw/zed-angular 0.0.7) registers its language server for *every* TypeScript buffer
+// and then fails to start, because `@angular/language-server` is not a dependency here:
+//
+//   Error: Cannot find module '.../node_modules/@angular/language-server/index.js'
+//
+// `!angular` disables just that server; `"..."` keeps the rest of the registered servers for
+// TypeScript, so Zed's default (vtsls) and anything from your user settings still run. Add the
+// same entry for "HTML" or "TSX" if this project ever gains those files. A project that really
+// does use Angular should install `@angular/language-server` instead of copying this file.
+{
+  "languages": {
+    "TypeScript": {
+      "language_servers": ["!angular", "..."]
+    }
+  }
+}
