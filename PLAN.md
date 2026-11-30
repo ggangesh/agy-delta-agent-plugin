@@ -81,6 +81,19 @@ reason `src/delta/outbox.ts` looks the way it does.
 | F21 | Unknown fields inside an accepted update are tolerated, so the translator may pass through AGY's extra tool-call fields |
 | F22 | End to end, for real: proxy → `agy acp` → Delta recorded a turn (user message, tool call with structured output, agent message) into a thread whose `upload.state` was `uploaded`, and `/delta status` was answered by the proxy without reaching the agent |
 
+## 2b. What the reliability pass settled
+
+All four came from review findings on the P1 code and now have tests.
+
+| # | Fact |
+| --- | --- |
+| F23 | A receipt is only meaningful for the head of the queue. Records apply in order (F19), so acknowledging a later one would leave a gap that blocks every later record; a repeated receipt for an already-acknowledged record is normal after a resend and must not remove the next record |
+| F24 | Ending a session is not the same as ending the turn: closing the append channel first drops whatever was queued but unacknowledged. Draining before exit is what makes the tail of the last turn survive an editor closing, and the drain needs a deadline because a dead append process never acknowledges |
+| F25 | A state file that exists but cannot be read is not the same as no state file. Treating it as missing silently starts a second thread and abandons the first one's queue; the file is moved aside and reported instead. State from a newer version stops the session rather than guessing |
+| F26 | A worktree mount is connection-owned, so it must not outlive the connection in any path: not when the session closes before the mount is ready, not when readiness times out, and not when a failed attach leaves a mount behind. `delta worktree mount` keeps a checkout mounted and uploading until it is signalled |
+| F27 | Delta cannot attach a model to a producer thread. `thread create --model` is refused together with `--source` (`the argument '--source <SOURCE>' cannot be used with '--model <MODEL>'`), `thread append` has no model field, and `thread status` / `thread show` expose none. The model picker in the Delta app selects a Delta model for turns Delta itself runs, so it never shows what Antigravity used. AGY *does* report its model — `session/new` returns `models.currentModelId` plus available models — so the plugin keeps it for `/delta status` and records nothing, because there is nothing to record it into |
+| F28 | An npm-installed copy cannot run the TypeScript sources: `npm pack` + a global install of a `bin` pointing at `src/cli.ts` fails with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because Node refuses to strip types for files under `node_modules`. `npm link` hides this by running from the checkout. The published package therefore ships compiled `dist/` (`npm run build`), and `prepublishOnly` builds it |
+
 Consequences worth calling out:
 
 - **F1** fixes the wire we speak: v1 in both directions. Delta records are v2-shaped only in
@@ -189,9 +202,14 @@ Turn and streaming rules:
 6. **Worktrees.** Share mode: `worktree create` + `worktree attach` + `worktree mount
    --existing-checkout` on the user's checkout, SIGTERM on exit to flush uploads. Join mode:
    mount into a new independent folder (below), never into a checkout the user already has open.
-7. **Supersession.** On `producer.turn` superseded: cancel AGY, close the turn, drop late
+   The mount belongs to the connection, so every exit path stops it (F26) and closing a session
+   waits for a pending attach before it gives up on it.
+7. **Ending a session waits for the queue (F24).** Closing the editor is not a reason to lose the
+   last records: drain the outbox with a deadline, then stop the channel, then the mount. Anything
+   still queued stays in the saved state for the next run of that thread.
+8. **Supersession.** On `producer.turn` superseded: cancel AGY, close the turn, drop late
    output. `delta thread stop` from another client must work the same way.
-8. **Context, never a turn.** Teammate activity is injected as context only: thread summary in
+9. **Context, never a turn.** Teammate activity is injected as context only: thread summary in
    the system-prompt append at session start, newer items prepended to the next prompt. It is
    never sent as a `session/prompt` of its own.
 
@@ -332,8 +350,15 @@ today, so a later reader does not have to rediscover it.
 
 | Item | Missing today | Why it waits |
 | --- | --- | --- |
-| **Worktree attachment** | The thread has the conversation, not the files. Claude's plugin shares the checkout; this one does not yet. | Needs the `worktree create` → `attach` → `mount --existing-checkout` lifecycle, upload on exit, and a decision about when files are uploaded by default. Next up. |
-| **Join flow** | No way to join someone else's thread from an editor. | Depends on the mount lifecycle above; the D2 folder design in §5 is already specified. |
+| **Join flow** | No way to join someone else's thread from an editor. | Depends on the mount lifecycle; the D2 folder design in §5 is already specified. |
+| **`session/load` history import** | Resuming an AGY session replays history that we do not record, so a loaded session's earlier turns are missing from Delta. | Needs a replay path that writes history records without opening a turn. |
+| **Permission relay** | Forwarded if AGY ever asks, but no probe has produced `session/request_permission` (F12), so it is untested. | Blocks on finding a command that triggers a permission request; the code denies safely when the editor cannot answer. |
+| **`/delta share` against real Delta** | Exercised only against the fake CLI. | Needs a throwaway thread and an org to verify invitations end to end. |
+| **Terminal client (P3)** | Editor users only; `agy`'s own TUI records nothing. | Deliberately after the proxy, which is the CI-testable surface for the translation layer. |
+| **Subagent child threads** | Subagents show up as ordinary tool calls, if at all. | AGY 1.5.20 advertises no `subagents` capability. |
+| **Session identity hardening** | State files are named by a sanitised external id, so two ids that differ only in punctuation would collide. | Needs a hashed suffix and a migration; AGY session ids are UUID-like, so this is a real-but-rare collision, not a live bug. |
+| **Bounded outbox** | The queue is unbounded; a Delta outage while AGY keeps working grows it. | Truncating records would lose conversation, so the right answer is a documented limit and a warning, not a drop. |
+| **Update notice, Windows, packaging** | `npm link` only; no self-update or installer. | P4 polish. |
 
 Worktree attachment is implemented, following the Claude Code plugin (`hooks/sharing/checkout.ts`):
 `worktree create` → `worktree attach --thread` → `worktree mount --existing-checkout`, mounted for
@@ -345,12 +370,10 @@ privately too, and nothing is visible to anyone until the thread is shared. `--f
 Two constraints found while verifying it: Delta builds the worktree from `HEAD`, so a repository
 with no commits cannot attach files (the plugin logs that and keeps recording), and a checkout
 needs a Git remote Delta can use.
-| **`session/load` history import** | Resuming an AGY session replays history that we do not record, so a loaded session's earlier turns are missing from Delta. | Needs a replay path that writes history records without opening a turn. |
-| **Permission relay** | Forwarded if AGY ever asks, but no probe has produced `session/request_permission` (F12), so it is untested. | Blocks on finding a command that triggers a permission request; the code denies safely when the editor cannot answer. |
-| **`/delta share` against real Delta** | Exercised only against the fake CLI. | Needs a throwaway thread and an org to verify invitations end to end. |
-| **Terminal client (P3)** | Editor users only; `agy`'s own TUI records nothing. | Deliberately after the proxy, which is the CI-testable surface for the translation layer. |
-| **Subagent child threads** | Subagents show up as ordinary tool calls, if at all. | AGY 1.5.20 advertises no `subagents` capability. |
-| **Update notice, Windows, packaging** | `npm link` only; no self-update or installer. | P4 polish. |
+
+The reliability pass that followed the P1 review is in `src/state.ts`, `src/delta/outbox.ts` and
+`src/delta/worktree.ts`; the rules it settled are F23–F26 in §2b. What it deliberately did *not*
+change is listed above as session identity and bounded outbox.
 
 ## Appendix — reproduce
 

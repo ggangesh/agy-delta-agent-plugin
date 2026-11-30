@@ -13,7 +13,7 @@ export interface ProxyOptions {
   agyArgs?: string[];
   openDeltaSession(
     agySessionId: string,
-    hooks: { onSuperseded(turnSequence: number): void; checkoutDirectory: string },
+    hooks: { onSuperseded(turnSequence: number): void; checkoutDirectory: string; model?: string },
   ): Promise<DeltaSession>;
   log?: (message: string) => void;
 }
@@ -23,6 +23,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const isContentBlock = (value: unknown): value is ContentBlock =>
   isRecord(value) && typeof value['type'] === 'string';
+
+/** The model AGY says it is using, from the `session/new` result. */
+const modelOf = (result: Record<string, unknown>): string | undefined => {
+  const models = result['models'];
+  return isRecord(models) && typeof models['currentModelId'] === 'string' ? models['currentModelId'] : undefined;
+};
 
 const contentOf = (prompt: unknown): ContentBlock[] => {
   if (!Array.isArray(prompt)) return [];
@@ -66,7 +72,13 @@ export class Proxy {
       ...(options.agyCommand === undefined ? {} : { command: options.agyCommand }),
       ...(options.agyArgs === undefined ? {} : { extraArgs: options.agyArgs }),
       onUpdate: ({ sessionId, update }) => {
-        this.#sessions.get(sessionId)?.agentUpdate(update);
+        const session = this.#sessions.get(sessionId);
+        session?.agentUpdate(update);
+        // AGY advertises its models in the handshake and may change one mid-session. Delta has no
+        // field for a producer's model, so it is kept here for `/delta status` only.
+        if (isRecord(update) && update['sessionUpdate'] === 'current_model_update' && typeof update['modelId'] === 'string') {
+          session?.modelChanged(update['modelId']);
+        }
         this.#peer.notify('session/update', { sessionId, update });
       },
       onPermission: (request) => this.#forwardPermission(request),
@@ -80,10 +92,14 @@ export class Proxy {
     return this.#sessions.size;
   }
 
-  close(): void {
-    for (const session of this.#sessions.values()) session.close();
-    this.#sessions.clear();
+  async close(): Promise<void> {
+    // Stop the agent first: its pending prompt rejects, which closes the open turn, so the last
+    // records are the same ones a completed turn would have written.
     this.#agy.close();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const sessions = [...this.#sessions.values()];
+    this.#sessions.clear();
+    await Promise.all(sessions.map(async (session) => await session.close()));
     this.#peer.close();
   }
 
@@ -126,12 +142,13 @@ export class Proxy {
       const session = await this.#options.openDeltaSession(sessionId, {
         onSuperseded: () => this.#agy.cancel(sessionId),
         checkoutDirectory: cwd,
+        ...(modelOf(result) === undefined ? {} : { model: modelOf(result)! }),
       });
       this.#sessions.set(sessionId, session);
     } catch (error) {
       // Recording is the point of the plugin, so surface the failure instead of silently running
       // an unrecorded session. `agy-delta doctor` explains what is missing.
-      this.close();
+      void this.close();
       throw new Error(
         `agy-delta could not open a Delta thread for this session: ${error instanceof Error ? error.message : String(error)}`,
       );

@@ -10,6 +10,14 @@ import { SessionStore, emptyOutbox } from './state.ts';
 import { TurnRecorder } from './translate/updates.ts';
 import type { ContentBlock, Receipt } from './delta/records.ts';
 
+/** How long a closing session waits for a checkout that is still mounting. */
+const ATTACH_CLOSE_TIMEOUT = 5_000;
+
+const delay = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms).unref();
+  });
+
 export interface DeltaSessionOptions {
   delta: DeltaCli;
   store: SessionStore;
@@ -23,6 +31,8 @@ export interface DeltaSessionOptions {
   checkoutDirectory?: string;
   /** `auto` attaches the checkout, `off` records the conversation only. */
   files?: 'auto' | 'off';
+  /** The model AGY reports for this session. Delta has no field for it; this is for display. */
+  model?: string;
   log?: (message: string) => void;
   /**
    * Someone else took the turn over, including through Delta's Stop button. The proxy cancels the
@@ -47,11 +57,15 @@ export class DeltaSession {
   readonly #outbox: Outbox;
   readonly #watcher: ThreadWatcher | null;
   readonly #worktree: WorktreeAttachment | null;
+  #model: string | null;
+  #attaching: Promise<void> | null = null;
+  #closed = false;
 
   private constructor(options: DeltaSessionOptions, file: SessionFile) {
     this.#options = options;
     this.#file = file;
     this.threadId = file.threadId;
+    this.#model = options.model ?? null;
     this.#outbox = new Outbox({
       store: options.store.outboxStore(file),
       attach: options.attachAppend
@@ -99,7 +113,7 @@ export class DeltaSession {
             directory: options.checkoutDirectory ?? process.cwd(),
             ...(options.log === undefined ? {} : { log: options.log }),
           });
-    if (this.#worktree) void this.#attachFiles();
+    if (this.#worktree) this.#attaching = this.#attachFiles();
   }
 
   get url(): string | undefined {
@@ -139,6 +153,11 @@ export class DeltaSession {
     this.recorder.handleUpdate(update);
   }
 
+  /** AGY changed model mid-session. */
+  modelChanged(model: string): void {
+    this.#model = model;
+  }
+
   promptFinished(stopReason?: string): void {
     this.recorder.turnEnded(stopReason);
   }
@@ -171,7 +190,10 @@ export class DeltaSession {
     const status = await threadStatus(this.#options.delta, this.threadId, this.#options.source, this.#options.externalId);
     const lines = [
       `thread     ${this.threadId}`,
-      `visibility ${status.visibility ?? 'unknown'}`,
+      `model      ${this.#model ?? 'unknown (Antigravity did not report one)'}`,
+      // A thread that is still uploading can report neither of these yet; what we created it as is
+      // more useful than "unknown".
+      `visibility ${status.visibility ?? this.#file.visibility}`,
       `upload     ${status.upload?.state ?? 'unknown'}`,
       `files      ${this.#describeFiles()}`,
       `queued     ${this.#outbox.pending} record(s)`,
@@ -182,23 +204,36 @@ export class DeltaSession {
   }
 
   /** Upload what is queued, then stop feeding the thread. */
-  close(): void {
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
     this.#watcher?.stop();
     this.recorder.stop();
-    this.#outbox.flush();
-    this.#outbox.close();
-    // Last: stopping the mount is what makes Delta finish uploading the checkout.
+    const drained = await this.#outbox.close();
+    if (!drained) {
+      this.#options.log?.(
+        `${this.#outbox.pending} record(s) still queued for ${this.threadId}; they stay in the saved state and are resent when the thread reopens`,
+      );
+    }
+    // An attach that is still starting owns no mount yet; `stop()` makes it stop the mount it starts.
+    if (this.#attaching) await Promise.race([this.#attaching, delay(ATTACH_CLOSE_TIMEOUT)]);
     this.#worktree?.stop();
   }
 
   /** Attach this session's checkout, and remember the reference for a restart. */
   async #attachFiles(): Promise<void> {
     if (!this.#worktree) return;
-    const reference = await this.#worktree.attach(this.#file.worktree?.reference);
-    const directory = this.#worktree.directory;
-    if (reference === null || directory === null) return;
-    this.#file.worktree = { reference, directory };
-    this.#options.store.save(this.#file);
+    try {
+      const reference = await this.#worktree.attach(this.#file.worktree?.reference);
+      const directory = this.#worktree.directory;
+      if (reference === null || directory === null) return;
+      this.#file.worktree = { reference, directory };
+      this.#options.store.save(this.#file);
+    } catch (error) {
+      // Attaching is best-effort, but a failure must be visible rather than swallowed by a promise
+      // nothing awaits.
+      this.#options.log?.(`file sharing failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   #describeFiles(): string {
@@ -208,7 +243,8 @@ export class DeltaSession {
   }
 
   /** Delta ends a turn when someone takes it over; stop the local turn to match. */
-  #onWatchEvent(event: WatchEvent): void {    if (process.env['AGY_DELTA_DEBUG'] !== undefined) {
+  #onWatchEvent(event: WatchEvent): void {
+    if (process.env['AGY_DELTA_DEBUG'] !== undefined) {
       this.#options.log?.(`watch ${JSON.stringify(event).slice(0, 240)}`);
     }
     if (event.type !== 'producer.turn' || event['status'] !== 'superseded') return;

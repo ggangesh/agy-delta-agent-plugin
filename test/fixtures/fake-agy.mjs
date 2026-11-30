@@ -62,6 +62,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       pendingPromptId = null;
       const update = (payload) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: payload } });
       update({ sessionUpdate: 'session_info_update', title: 'Fake title' });
+      // AGY may switch models mid-session; the editor sees it, Delta has no record for it.
+      update({ sessionUpdate: 'current_model_update', modelId: 'fake-switched' });
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello' } });
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' world' } });
       update({ sessionUpdate: 'tool_call', toolCallId: 'call_1', title: 'echo hi', kind: 'execute', status: 'in_progress' });

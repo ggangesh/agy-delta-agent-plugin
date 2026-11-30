@@ -16,11 +16,21 @@ TypeScript ground work (**D3**), and the runtime investigation behind choosing N
   dropped and the rest resent.
 - [x] `thread watch` per session: a takeover (Delta Stop included) cancels the running AGY turn
   and drops late output.
-- [x] Tests: `npm test` (translator, outbox, end-to-end proxy, supersession).
+- [x] Tests: `npm test` (translator, outbox, end-to-end proxy, supersession, files, state).
 - [x] `agy-delta doctor` for the Delta contract, Delta, org and `agy`.
-- [ ] Worktree attachment: the thread has the conversation but not the files (`PLAN.md` §9).
+- [x] Worktree attachment: `worktree create` → `attach --thread` → `mount --existing-checkout`, stopped on
+  exit so Delta finishes uploading (`PLAN.md` §9).
+- [x] Reliability pass after review: outbox acknowledges only the queue head and drains before exit,
+  state files are quarantined rather than silently replaced, a mount cannot outlive the session
+  (`PLAN.md` §2b, F23–F26).
+- [x] `/delta status` reports the model Antigravity chose, including mid-session switches (`PLAN.md` F27).
+- [x] Publishable package: `dist/` build (an npm install cannot run the TypeScript sources, F28),
+  `LICENSE`, and a test that keeps `src/version.ts` equal to `package.json`.
+- [ ] Publish to npm and make the repository public — both need the owner's account, and both are
+  prerequisites for proposing the plugin in the ACP Registry (see `PLAN.md` §9).
 - [ ] Join flow, `session/load` history import, permission relay, `/delta share` on real Delta.
 - [ ] Run it in a real editor (Zed `agent_servers`) and compare with `delta thread show`.
+- [ ] Session identity by hash, bounded outbox queue (`PLAN.md` §9 — deliberately not done).
 
 Good files to read before writing more: `src/translate/updates.ts` (the whole translation is
 here), `src/delta/outbox.ts` (the recovery rules), `src/proxy.ts` (the forwarding surface).

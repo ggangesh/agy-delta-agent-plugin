@@ -2,13 +2,14 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DeltaCli } from './delta/cli.ts';
+import { childEnvironment } from './env.ts';
 import { Proxy } from './proxy.ts';
 import { DeltaSession } from './session.ts';
 import { SessionStore } from './state.ts';
+import { VERSION } from './version.ts';
 
 const execFileAsync = promisify(execFile);
 
-const VERSION = '0.0.0';
 const DEFAULT_SOURCE = 'agy-delta';
 const DEFAULT_PRODUCER_NAME = 'Antigravity';
 /** The Delta recording contract this translation layer is built against. */
@@ -113,7 +114,7 @@ const log = (message: string): void => {
 
 async function runAcp(options: AcpOptions): Promise<number> {
   const delta = new DeltaCli();
-  const store = new SessionStore();
+  const store = new SessionStore(undefined, log);
   const proxy = new Proxy({
     input: process.stdin,
     output: process.stdout,
@@ -128,6 +129,7 @@ async function runAcp(options: AcpOptions): Promise<number> {
         externalId: agySessionId,
         onSuperseded: hooks.onSuperseded,
         checkoutDirectory: hooks.checkoutDirectory,
+        ...(hooks.model === undefined ? {} : { model: hooks.model }),
         files: options.files,
         ...(options.organization === undefined ? {} : { organization: options.organization }),
         ...(options.visibility === undefined ? {} : { visibility: options.visibility }),
@@ -135,9 +137,15 @@ async function runAcp(options: AcpOptions): Promise<number> {
       }),
     log,
   });
+  let closing = false;
   const shutdown = (): void => {
-    proxy.close();
-    process.exit(0);
+    if (closing) return;
+    closing = true;
+    // `close` drains the outbox, so the tail of the last turn reaches Delta before this exits.
+    void proxy
+      .close()
+      .catch(() => {})
+      .finally(() => process.exit(0));
   };
   process.stdin.on('end', shutdown);
   process.on('SIGINT', shutdown);
@@ -165,7 +173,7 @@ async function runDoctor(): Promise<number> {
     report(false, 'delta recording contract', error instanceof Error ? error.message : String(error));
   }
   try {
-    const version = await execFileAsync(delta.binary, ['--version']);
+    const version = await execFileAsync(delta.binary, ['--version'], { env: childEnvironment() });
     report(true, 'delta cli', version.stdout.trim().split('\n')[0] ?? '');
   } catch (error) {
     report(false, 'delta cli', error instanceof Error ? error.message : String(error));
@@ -179,7 +187,7 @@ async function runDoctor(): Promise<number> {
   }
   const agy = process.env['AGY_DELTA_AGY_COMMAND'] ?? 'agy';
   try {
-    const version = await execFileAsync(agy, ['--version']);
+    const version = await execFileAsync(agy, ['--version'], { env: childEnvironment() });
     report(true, 'agy', version.stdout.trim().split('\n')[0] ?? '');
   } catch (error) {
     report(false, 'agy', error instanceof Error ? error.message : String(error));

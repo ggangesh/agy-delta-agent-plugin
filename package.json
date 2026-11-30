@@ -1,19 +1,39 @@
 {
   "name": "agy-delta",
-  "version": "0.0.0",
-  "private": true,
-  "description": "Record Antigravity (agy) ACP sessions in Delta threads",
+  "version": "0.1.0",
+  "description": "Record Google Antigravity (agy) ACP sessions in Delta threads",
   "license": "AGPL-3.0-only",
   "type": "module",
   "engines": {
     "node": ">=24"
   },
   "bin": {
-    "agy-delta": "./src/cli.ts"
+    "agy-delta": "./dist/cli.js"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ggangesh/agy-delta-agent-plugin.git"
+  },
+  "homepage": "https://github.com/ggangesh/agy-delta-agent-plugin#readme",
+  "keywords": [
+    "acp",
+    "agent-client-protocol",
+    "antigravity",
+    "agy",
+    "delta",
+    "recording"
+  ],
   "scripts": {
     "test": "node --test --test-concurrency=50% test/*.test.ts",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json && node --eval \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
+    "smoke": "node spikes/local-smoke.mjs",
+    "prepublishOnly": "npm run check && npm test && npm run build"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

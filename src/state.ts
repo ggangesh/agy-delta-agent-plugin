@@ -21,6 +21,9 @@ const EMPTY_OUTBOX: OutboxSnapshot = { nextSequence: 1, queue: [], discarded: []
 
 const sanitize = (value: string): string => value.replace(/[^A-Za-z0-9._-]/g, '_');
 
+/** Distinguishes one process's temporary file from another's, even for the same session. */
+let temporaryWrite = 0;
+
 /**
  * Saved state for one produced session, so a crash or restart can continue the same thread.
  *
@@ -29,50 +32,86 @@ const sanitize = (value: string): string => value.replace(/[^A-Za-z0-9._-]/g, '_
  */
 export class SessionStore {
   readonly directory: string;
+  readonly #log: (message: string) => void;
 
-  constructor(directory?: string) {
+  constructor(directory?: string, log?: (message: string) => void) {
     this.directory = directory ?? process.env['AGY_DELTA_STATE_DIR'] ?? join(homedir(), '.local', 'state', 'agy-delta');
+    this.#log = log ?? (() => {});
   }
 
   pathFor(source: string, externalId: string): string {
     return join(this.directory, sanitize(source), `${sanitize(externalId)}.json`);
   }
 
+  /**
+   * Load this session's saved state, or null when there is none.
+   *
+   * A file that exists but cannot be used is *not* the same as no file: treating it as missing would
+   * quietly start a second thread and abandon the first one's queued records. Unusable files are
+   * moved aside (so nothing is destroyed) and reported; state written by a newer version stops the
+   * session instead, because guessing would duplicate a thread.
+   */
   load(source: string, externalId: string): SessionFile | null {
     const path = this.pathFor(source, externalId);
     let raw: string;
     try {
       raw = readFileSync(path, 'utf8');
-    } catch {
-      return null;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return null;
+      throw new Error(`cannot read session state ${path}: ${error instanceof Error ? error.message : String(error)}`);
     }
+    let parsed: Partial<SessionFile>;
     try {
-      const parsed = JSON.parse(raw) as Partial<SessionFile>;
-      if (parsed.version !== 1 || typeof parsed.threadId !== 'string') return null;
-      return {
-        version: 1,
-        source: parsed.source ?? source,
-        externalId: parsed.externalId ?? externalId,
-        threadId: parsed.threadId,
-        ...(parsed.url === undefined ? {} : { url: parsed.url }),
-        ...(parsed.organization === undefined ? {} : { organization: parsed.organization }),
-        ...(typeof parsed.worktree?.reference === 'string' && typeof parsed.worktree?.directory === 'string'
-          ? { worktree: { reference: parsed.worktree.reference, directory: parsed.worktree.directory } }
-          : {}),
-        visibility: parsed.visibility === 'organization' ? 'organization' : 'private',
-        outbox: normalizeSnapshot(parsed.outbox),
-      };
+      parsed = JSON.parse(raw) as Partial<SessionFile>;
     } catch {
-      return null;
+      return this.#quarantine(path, 'it is not valid JSON');
     }
+    if (typeof parsed.version === 'number' && parsed.version > 1) {
+      throw new Error(
+        `session state ${path} was written by a newer agy-delta (version ${parsed.version}); upgrade agy-delta, or move the file aside to start a new thread`,
+      );
+    }
+    if (parsed.version !== 1 || typeof parsed.threadId !== 'string') {
+      return this.#quarantine(path, 'it is not a version 1 session file');
+    }
+    return {
+      version: 1,
+      source: parsed.source ?? source,
+      externalId: parsed.externalId ?? externalId,
+      threadId: parsed.threadId,
+      ...(parsed.url === undefined ? {} : { url: parsed.url }),
+      ...(parsed.organization === undefined ? {} : { organization: parsed.organization }),
+      ...(typeof parsed.worktree?.reference === 'string' && typeof parsed.worktree?.directory === 'string'
+        ? { worktree: { reference: parsed.worktree.reference, directory: parsed.worktree.directory } }
+        : {}),
+      visibility: parsed.visibility === 'organization' ? 'organization' : 'private',
+      outbox: normalizeSnapshot(parsed.outbox),
+    };
   }
 
   save(file: SessionFile): void {
     const path = this.pathFor(file.source, file.externalId);
     mkdirSync(dirname(path), { recursive: true });
-    const temporary = `${path}.tmp`;
+    // A per-write temporary name: two writers of the same session must not rename each other's file.
+    temporaryWrite += 1;
+    const temporary = `${path}.${process.pid}.${temporaryWrite}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(file, null, 2)}\n`, 'utf8');
     renameSync(temporary, path);
+  }
+
+  /** Keep an unusable file for recovery, so nothing is lost and the reason is on the record. */
+  #quarantine(path: string, reason: string): null {
+    const kept = `${path}.corrupt-${Date.now()}`;
+    try {
+      renameSync(path, kept);
+      this.#log(`session state ${path} is unusable (${reason}); kept it as ${kept} and started a new thread`);
+    } catch (error) {
+      this.#log(
+        `session state ${path} is unusable (${reason}) and could not be moved aside: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return null;
   }
 
   /** A store view bound to one session file, handed to the outbox. */

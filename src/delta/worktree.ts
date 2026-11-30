@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { DeltaCli } from './cli.ts';
+import { childEnvironment } from '../env.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -33,6 +34,9 @@ export class WorktreeAttachment {
   #state: FileState = 'off';
   #reference: string | null = null;
   #directory: string | null = null;
+  #stopped = false;
+  /** Resolves the mount wait from outside, so stopping does not have to wait for the timeout. */
+  #settleMount: ((outcome: 'ready' | 'stopped') => void) | null = null;
 
   constructor(options: WorktreeAttachmentOptions) {
     this.#options = options;
@@ -51,9 +55,15 @@ export class WorktreeAttachment {
     return this.#directory;
   }
 
+  /** Whether a mount is running, i.e. whether this session is still uploading its checkout. */
+  get running(): boolean {
+    return this.#mount !== null;
+  }
+
   /** Attach and mount, or return the reference that is already attached. */
   async attach(knownReference?: string): Promise<string | null> {
     if (this.#state === 'mounted' || this.#state === 'attaching') return this.#reference;
+    if (this.#stopped) return null;
     this.#state = 'attaching';
     try {
       const root = await this.#checkoutRoot();
@@ -65,11 +75,25 @@ export class WorktreeAttachment {
       const reference = knownReference ?? (await this.#create(root));
       this.#reference = reference;
       await this.#options.delta.json(['worktree', 'attach', reference, '--thread', this.#options.threadId]);
-      await this.#startMount(reference, root);
+      const outcome = await this.#startMount(reference, root);
+      if (outcome === 'stopped') {
+        // The session ended while the mount was starting; it must not outlive the session.
+        this.#log('the session ended while the checkout was mounting, so the mount is stopped');
+        this.stop();
+        this.#state = 'stopped';
+        return reference;
+      }
       this.#state = 'mounted';
       this.#log(`sharing files from ${root} (${reference})`);
+      // An unexpected exit after this point means the checkout stopped uploading silently.
+      const mount = this.#mount;
+      void mount?.exited.then((code) => {
+        if (this.#state === 'mounted' && code !== 0) this.#log(`worktree mount ended (${code ?? 'signal'})`);
+      });
       return reference;
     } catch (error) {
+      this.#mount?.stop();
+      this.#mount = null;
       this.#state = 'failed';
       const message = error instanceof Error ? error.message : String(error);
       // Delta builds a worktree from HEAD, so a checkout with no commit yet cannot be attached.
@@ -83,6 +107,10 @@ export class WorktreeAttachment {
 
   /** Stop syncing. Delta uploads what is left before it lets the mount go. */
   stop(): void {
+    this.#stopped = true;
+    // A mount that has not reported ready yet is aborted now rather than after its timeout.
+    this.#settleMount?.('stopped');
+    this.#settleMount = null;
     this.#mount?.stop();
     this.#mount = null;
     if (this.#state === 'mounted') this.#state = 'stopped';
@@ -93,6 +121,7 @@ export class WorktreeAttachment {
     try {
       const { stdout } = await execFileAsync('git', ['rev-parse', '--show-toplevel'], {
         cwd: this.#options.directory,
+        env: childEnvironment(),
       });
       const root = stdout.trim();
       if (root.length === 0) {
@@ -118,41 +147,39 @@ export class WorktreeAttachment {
     return created.reference;
   }
 
-  async #startMount(reference: string, directory: string): Promise<void> {
-    const ready = new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        reject(new Error('the worktree mount did not become ready'));
-      }, this.#options.mountTimeoutMs ?? 20_000);
-      timer.unref();
-      const settle = (): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve();
-      };
-      const stream = this.#options.delta.stream(
-        ['--json', 'worktree', 'mount', reference, directory, '--existing-checkout'],
-        (line) => {
-          let event: Record<string, unknown>;
-          try {
-            event = JSON.parse(line) as Record<string, unknown>;
-          } catch {
-            return;
-          }
-          if (event['operation'] === 'mounted') settle();
-        },
-        (message) => this.#log(`worktree mount: ${message}`),
-      );
-      this.#mount = stream;
-      void stream.exited.then((code) => {
-        if (this.#state === 'mounted' && code !== 0) {
-          this.#log(`worktree mount ended (${code ?? 'signal'})`);
-        }
+  async #startMount(reference: string, directory: string): Promise<'ready' | 'stopped'> {
+    try {
+      return await new Promise<'ready' | 'stopped'>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.#settleMount = null;
+          reject(new Error('the worktree mount did not become ready'));
+        }, this.#options.mountTimeoutMs ?? 20_000);
+        timer.unref();
+        this.#settleMount = (outcome) => {
+          clearTimeout(timer);
+          this.#settleMount = null;
+          resolve(outcome);
+        };
+        const mount = this.#options.delta.stream(
+          ['--json', 'worktree', 'mount', reference, directory, '--existing-checkout'],
+          (line) => {
+            let event: Record<string, unknown>;
+            try {
+              event = JSON.parse(line) as Record<string, unknown>;
+            } catch {
+              return;
+            }
+            if (event['operation'] === 'mounted') this.#settleMount?.('ready');
+          },
+          (message) => this.#log(`worktree mount: ${message}`),
+        );
+        this.#mount = mount;
       });
-    });
-    await ready;
+    } catch (error) {
+      // A mount that never became ready must not keep running behind a failed attach.
+      this.#mount?.stop();
+      this.#mount = null;
+      throw error;
+    }
   }
 }

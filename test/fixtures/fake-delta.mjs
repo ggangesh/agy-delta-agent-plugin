@@ -17,6 +17,14 @@ const flag = (name) => {
 
 log(`invoke ${command}`);
 
+// Registered before anything else so a mount that is signalled during startup still says so.
+if (command.startsWith('worktree mount')) {
+  process.on('SIGTERM', () => {
+    log('mount-stopped');
+    process.exit(0);
+  });
+}
+
 if (command.startsWith('org current')) {
   out({ operation: 'current', organization: { id: 'org_test', name: 'Test Org', current: true } });
 } else if (command.startsWith('org list')) {
@@ -56,7 +64,11 @@ if (command.startsWith('org current')) {
   out({ operation: 'attached', reference: 'worktree_test_1', thread_id: 'thread_test_1' });
 } else if (command.startsWith('worktree mount')) {
   log(`worktree-mount ${args.slice(2).join(' ')}`);
-  out({ operation: 'mounted', reference: 'worktree_test_1', directory: '/mount' });
+  // Tests steer the mount: a delayed readiness line, or none at all, exercises attach timeouts.
+  if (process.env['FAKE_DELTA_MOUNT_NEVER_READY'] !== '1') {
+    const delay = Number(process.env['FAKE_DELTA_MOUNT_DELAY_MS'] ?? '0');
+    setTimeout(() => out({ operation: 'mounted', reference: 'worktree_test_1', directory: '/mount' }), delay);
+  }
   setInterval(() => {}, 60_000);
 } else if (command.startsWith('thread watch')) {
   // Same shape as the real CLI; tests control when a turn is taken over.

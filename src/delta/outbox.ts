@@ -19,12 +19,15 @@ export interface OutboxOptions {
   log?: (message: string) => void;
   /** Backoff between reconnects, in milliseconds. */
   retryDelaysMs?: number[];
+  /** How long `close()` waits for acknowledgements before it gives up, in milliseconds. */
+  drainTimeoutMs?: number;
   /** Injected in tests so retries are synchronous. */
   schedule?: (run: () => void, delayMs: number) => unknown;
   cancelScheduled?: (handle: unknown) => void;
 }
 
 const DEFAULT_RETRY_DELAYS = [250, 1_000, 2_500, 5_000];
+const DEFAULT_DRAIN_TIMEOUT = 3_000;
 const MAX_DISCARDED = 50;
 
 /**
@@ -38,7 +41,9 @@ const MAX_DISCARDED = 50;
  * - a rejected record is non-retryable and poisons the append process, so the offending record is
  *   discarded, the process is restarted, and the records after it are resent at their own
  *   sequence numbers (which is safe: Delta did not consume the rejected sequence);
- * - records are applied in order, so the queue always stays contiguous.
+ * - records are applied in order, so the queue always stays contiguous: only an acknowledgement
+ *   for the head of the queue removes anything.
+ * - closing waits for acknowledgements, so a session that ends normally does not drop its tail.
  */
 export class Outbox implements RecordSink {
   readonly #store: OutboxStore;
@@ -47,9 +52,11 @@ export class Outbox implements RecordSink {
   readonly #retryDelays: number[];
   readonly #schedule: (run: () => void, delayMs: number) => unknown;
   readonly #cancelScheduled: (handle: unknown) => void;
+  readonly #drainTimeoutMs: number;
   readonly #queue: DeltaRecord[] = [];
   readonly #discarded: DeltaRecord[] = [];
   readonly #sent = new Set<number>();
+  readonly #idleWaiters = new Set<() => void>();
   #nextSequence = 1;
   #channel: AppendChannelLike | null = null;
   #retryAttempt = 0;
@@ -63,6 +70,7 @@ export class Outbox implements RecordSink {
     this.#retryDelays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS;
     this.#schedule = options.schedule ?? ((run, delayMs) => setTimeout(run, delayMs));
     this.#cancelScheduled = options.cancelScheduled ?? ((handle) => clearTimeout(handle as NodeJS.Timeout));
+    this.#drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT;
     const snapshot = this.#store.load();
     if (snapshot) {
       this.#nextSequence = snapshot.nextSequence;
@@ -108,11 +116,37 @@ export class Outbox implements RecordSink {
     for (const record of this.#queue) this.#send(record);
   }
 
-  close(): void {
+  /**
+   * Resolve once every queued record is acknowledged, or when `deadlineMs` passes.
+   *
+   * Records that are still queued stay in the saved state, so a restart of the same thread resends
+   * them; the value says whether this run managed to hand everything over before it ended.
+   */
+  async drain(deadlineMs: number): Promise<boolean> {
+    if (this.#queue.length === 0) return true;
+    return await new Promise<boolean>((resolve) => {
+      const settle = (drained: boolean): void => {
+        clearTimeout(timer);
+        this.#idleWaiters.delete(onIdle);
+        resolve(drained);
+      };
+      const onIdle = (): void => settle(true);
+      const timer = setTimeout(() => settle(false), deadlineMs);
+      timer.unref();
+      this.#idleWaiters.add(onIdle);
+    });
+  }
+
+  /** Upload what is queued, then stop feeding the thread. Returns false if records are left over. */
+  async close(deadlineMs = this.#drainTimeoutMs): Promise<boolean> {
+    if (this.#closed) return this.#queue.length === 0;
+    this.flush();
+    const drained = await this.drain(deadlineMs);
     this.#closed = true;
     if (this.#retryHandle !== null) this.#cancelScheduled(this.#retryHandle);
     this.#retryHandle = null;
     this.#closeChannel();
+    return drained;
   }
 
   #send(record: DeltaRecord): void {
@@ -149,11 +183,20 @@ export class Outbox implements RecordSink {
       this.#log(`receipt without a sequence: ${JSON.stringify(receipt)}`);
       return;
     }
+    const head = this.#queue[0]?.sequence;
+    // Already acknowledged: a resent record can be acknowledged twice. Nothing to remove.
+    if (head === undefined || sequence < head) return;
+    // Delta applies records in order, so this cannot happen; removing it anyway would leave a gap
+    // that blocks every later record, so keep the queue contiguous and say so.
+    if (sequence > head) {
+      this.#log(`receipt for ${sequence} while ${head} is still queued; keeping the queue contiguous`);
+      return;
+    }
     const disposition = receipt.disposition ?? (receipt.duplicate ? 'duplicate' : 'recorded');
     if (disposition === 'fenced') {
       this.#log(`discarding fenced record ${sequence}: the turn was taken over`);
     }
-    this.#remove(sequence);
+    this.#acknowledge(sequence);
     if (receipt.next_sequence !== undefined) {
       this.#nextSequence = Math.max(this.#nextSequence, receipt.next_sequence);
     }
@@ -166,7 +209,9 @@ export class Outbox implements RecordSink {
     const retryable = error.retryable === true;
     if (retryable) {
       this.#log(`append failed (retryable ${error.code}): ${error.message ?? ''}`);
-      this.#retryLater();
+      // Delta says how long to wait; only fall back to our own backoff when it does not.
+      const after = error.retry_after_ms;
+      this.#retryLater(typeof after === 'number' && after >= 0 ? after : undefined);
       return;
     }
     // Delta does not say which record failed, but it applies records in order, so the head of the
@@ -185,9 +230,8 @@ export class Outbox implements RecordSink {
     if (this.#queue.length > 0) this.#scheduleRetry(0);
   }
 
-  #remove(sequence: number): void {
-    const index = this.#queue.findIndex((record) => record.sequence === sequence);
-    if (index >= 0) this.#queue.splice(index, 1);
+  #acknowledge(sequence: number): void {
+    if (this.#queue[0]?.sequence === sequence) this.#queue.shift();
     this.#sent.delete(sequence);
   }
 
@@ -200,9 +244,9 @@ export class Outbox implements RecordSink {
     this.#retryLater();
   }
 
-  #retryLater(): void {
+  #retryLater(retryAfterMs?: number): void {
     const index = Math.min(this.#retryAttempt, this.#retryDelays.length - 1);
-    const delay = this.#retryDelays[index] ?? 1_000;
+    const delay = retryAfterMs ?? this.#retryDelays[index] ?? 1_000;
     this.#retryAttempt += 1;
     this.#scheduleRetry(delay);
   }
@@ -217,5 +261,9 @@ export class Outbox implements RecordSink {
 
   #persist(): void {
     this.#store.save({ nextSequence: this.#nextSequence, queue: this.#queue, discarded: this.#discarded });
+    if (this.#queue.length === 0) {
+      for (const waiter of [...this.#idleWaiters]) waiter();
+      this.#idleWaiters.clear();
+    }
   }
 }

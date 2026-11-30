@@ -28,6 +28,7 @@ test('records a real turn into a Delta thread and answers /delta itself', async 
     const forwarded = harness.updates.map((params) => (params['update'] as Record<string, unknown>)['sessionUpdate']);
     assert.deepEqual(forwarded, [
       'session_info_update',
+      'current_model_update',
       'agent_message_chunk',
       'agent_message_chunk',
       'tool_call',
@@ -71,7 +72,12 @@ test('records a real turn into a Delta thread and answers /delta itself', async 
     await waitFor(() => harness.updates.length, (count) => count > before);
     const notice = harness.updates.at(-1)?.['update'] as Record<string, unknown>;
     assert.equal(notice['sessionUpdate'], 'agent_message_chunk');
-    assert.match(String((notice['content'] as Record<string, unknown>)['text']), /thread_test_1/);
+    const noticeText = String((notice['content'] as Record<string, unknown>)['text']);
+    assert.match(noticeText, /thread_test_1/);
+    // Delta cannot store a producer's model: no record field carries one, and
+    // `thread create --model` is rejected together with `--source`. So the model AGY reports is
+    // surfaced here instead.
+    assert.match(noticeText, /model {6}fake-switched/);
     assert.deepEqual(harness.readAgxLog(), ['session/new {"cwd":"/tmp","mcpServers":[]}', 'prompt run echo hi']);
   } finally {
     await harness.stop();

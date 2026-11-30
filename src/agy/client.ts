@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { JsonRpcPeer } from '../jsonrpc.ts';
 import type { ContentBlock } from '../delta/records.ts';
+import { childEnvironment } from '../env.ts';
 
 export interface PermissionOption {
   optionId: string;
@@ -60,7 +61,7 @@ export class AgyClient {
     this.#options = options;
     const command = options.command ?? process.env['AGY_DELTA_AGY_COMMAND'] ?? 'agy';
     const args = [...(options.baseArgs ?? baseArgsFromEnvironment() ?? ['acp']), ...(options.extraArgs ?? [])];
-    this.#child = spawn(command, args, { cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.#child = spawn(command, args, { cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], env: childEnvironment() });
     if (!this.#child.stdin || !this.#child.stdout) {
       throw new Error(`failed to start \`${command} acp\`: no stdio`);
     }

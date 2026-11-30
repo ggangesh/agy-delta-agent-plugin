@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import type { DeltaRecord, Receipt } from './records.ts';
+import { childEnvironment } from '../env.ts';
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -35,7 +36,7 @@ export class DeltaCli {
         execFile(
           this.binary,
           ['--json', ...args],
-          { maxBuffer: MAX_BUFFER, encoding: 'utf8', timeout: 120_000 },
+          { maxBuffer: MAX_BUFFER, encoding: 'utf8', timeout: 120_000, env: childEnvironment() },
           (error, out, err) => {
             if (error) {
               const detail = typeof err === 'string' ? err.trim() : '';
@@ -59,7 +60,7 @@ export class DeltaCli {
     onLine: (line: string) => void,
     onStderr?: (message: string) => void,
   ): { stop(): void; exited: Promise<number | null> } {
-    const child = spawn(this.binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(this.binary, args, { stdio: ['ignore', 'pipe', 'pipe'], env: childEnvironment() });
     let buffer = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
@@ -123,7 +124,7 @@ export class AppendChannel implements AppendChannelLike {
       '--producer-name',
       options.producerName,
     ];
-    this.#child = spawn(options.binary ?? 'delta', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    this.#child = spawn(options.binary ?? 'delta', args, { stdio: ['pipe', 'pipe', 'pipe'], env: childEnvironment() });
     let buffer = '';
     this.#child.stdout?.setEncoding('utf8');
     this.#child.stdout?.on('data', (chunk: string) => {
