@@ -108,17 +108,19 @@ These never reach the agent; the proxy answers them.
 | --- | --- |
 | `/delta share [email ...]` | Share with your organization, or invite people by email |
 | `/delta unshare` | Make the thread private again; recording continues |
-| `/delta status` | Thread id, Antigravity's model, visibility, upload state, queued records, link |
+| `/delta status` | Thread id, Antigravity's model, visibility, upload state, each checkout's state and why it failed, queued records, link |
 | `/delta stop` | Stop the turn running in this thread |
 
 ## What is recorded
 
 - Your prompts, the agent's replies and reasoning, tool calls with their output, and the thread
 title AGY generates.
-- **Your checkout**, once it can be attached: staged, unstaged and untracked files that Git does not
-ignore. The checkout is mounted for the session and uploaded when the session ends. A repository
-needs at least one commit and a Git remote; otherwise the conversation is recorded without files
-and the proxy says why. `--files off` turns attachment off entirely.
+- **Your checkouts**, once they can be attached: staged, unstaged and untracked files that Git does
+not ignore. The session's own folder is shared, plus any `--checkout DIR` you pass, which is how a
+workspace of several repositories lands in one thread. Each checkout is mounted for the session and
+uploaded when it ends, and `/delta status` shows one `files` line per checkout with the reason when
+one could not be attached. A repository needs at least one commit and a Git remote; otherwise the
+conversation is recorded without files. `--files off` turns attachment off entirely.
 - Threads are created **private** in your account. Nothing is visible to anyone else until you run
 `/delta share` or invite someone.
 
@@ -138,7 +140,7 @@ plugin never restarts a session's sequence numbers, because Delta forbids reusin
 ```
 agy-delta acp [--cwd DIR] [--source NAME] [--producer-name NAME]
               [--organization ID] [--visibility private|organization]
-              [--files auto|off] [--agy-command PATH]
+              [--files auto|off] [--checkout DIR ...] [--agy-command PATH]
 ```
 
 Environment: `AGY_DELTA_STATE_DIR`, `AGY_DELTA_ORGANIZATION`, `AGY_DELTA_FILES`,

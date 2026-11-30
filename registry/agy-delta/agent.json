@@ -1,7 +1,7 @@
 {
   "id": "agy-delta",
   "name": "Antigravity (Delta)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "ACP proxy that records Google Antigravity (agy) sessions into Delta threads",
   "repository": "https://github.com/ggangesh/agy-delta-agent-plugin",
   "website": "https://github.com/ggangesh/agy-delta-agent-plugin#readme",
@@ -10,7 +10,7 @@
   "license_url": "https://github.com/ggangesh/agy-delta-agent-plugin/blob/main/LICENSE",
   "distribution": {
     "npx": {
-      "package": "agy-delta@0.1.0",
+      "package": "agy-delta@0.2.0",
       "args": ["acp"]
     }
   }

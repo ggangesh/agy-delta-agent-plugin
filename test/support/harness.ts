@@ -26,14 +26,17 @@ export interface Harness {
  */
 export const startProxy = async (
   extraEnv: Record<string, string> = {},
-  options: { cwd?: string } = {},
+  options: { cwd?: string; args?: string[]; stateDir?: string } = {},
 ): Promise<Harness> => {
   const directory = mkdtempSync(join(tmpdir(), 'agy-delta-e2e-'));
   const sessionDirectory = options.cwd ?? directory;
   const deltaLog = join(directory, 'delta.log');
   const agyLog = join(directory, 'agy.log');
-  const stateDir = join(directory, 'state');
-  const child = spawn(process.execPath, [join(repoRoot, 'src/cli.ts'), 'acp', '--cwd', sessionDirectory], {
+  const stateDir = options.stateDir ?? join(directory, 'state');
+  const child = spawn(
+    process.execPath,
+    [join(repoRoot, 'src/cli.ts'), 'acp', '--cwd', sessionDirectory, ...(options.args ?? [])],
+    {
     cwd: sessionDirectory,
     env: {
       ...process.env,

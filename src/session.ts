@@ -27,8 +27,8 @@ export interface DeltaSessionOptions {
   externalId: string;
   organization?: string;
   visibility?: 'private' | 'organization';
-  /** The folder the session works in; its Git checkout is attached to the thread. */
-  checkoutDirectory?: string;
+  /** The folders the session works in; their Git checkouts are attached to the thread. */
+  checkoutDirectories?: string[];
   /** `auto` attaches the checkout, `off` records the conversation only. */
   files?: 'auto' | 'off';
   /** The model AGY reports for this session. Delta has no field for it; this is for display. */
@@ -58,6 +58,8 @@ export class DeltaSession {
   readonly #watcher: ThreadWatcher | null;
   readonly #worktree: WorktreeAttachment | null;
   #model: string | null;
+  /** Set while Delta is unreachable or refusing connections, so `/delta status` can say so. */
+  #unavailable: string | null = null;
   #attaching: Promise<void> | null = null;
   #closed = false;
 
@@ -82,6 +84,12 @@ export class DeltaSession {
               onLog: options.log ?? (() => {}),
             }),
       ...(options.log === undefined ? {} : { log: options.log }),
+      onUnavailable: (reason) => {
+        this.#unavailable = reason;
+      },
+      onAvailable: () => {
+        this.#unavailable = null;
+      },
     });
     this.recorder = new TurnRecorder({
       sink: this.#outbox,
@@ -100,6 +108,9 @@ export class DeltaSession {
             externalId: options.externalId,
             participate: options.producerName,
             onEvent: (event) => this.#onWatchEvent(event),
+            onUnavailable: (reason) => {
+              this.#unavailable = reason;
+            },
             ...(options.log === undefined ? {} : { log: options.log }),
           });
     this.#watcher?.start();
@@ -110,7 +121,7 @@ export class DeltaSession {
         : new WorktreeAttachment({
             delta: options.delta,
             threadId: file.threadId,
-            directory: options.checkoutDirectory ?? process.cwd(),
+            directories: options.checkoutDirectories ?? [process.cwd()],
             ...(options.log === undefined ? {} : { log: options.log }),
           });
     if (this.#worktree) this.#attaching = this.#attachFiles();
@@ -195,9 +206,11 @@ export class DeltaSession {
       // more useful than "unknown".
       `visibility ${status.visibility ?? this.#file.visibility}`,
       `upload     ${status.upload?.state ?? 'unknown'}`,
-      `files      ${this.#describeFiles()}`,
+      ...this.#describeFiles().map((files) => `files      ${files}`),
       `queued     ${this.#outbox.pending} record(s)`,
     ];
+    // Only says something when it is true: a healthy session needs no line about itself.
+    if (this.#unavailable !== null) lines.push(`delta      unavailable (${this.#unavailable})`);
     const url = status.url ?? this.#file.url;
     if (url !== undefined) lines.push(`link       ${url}`);
     return lines.join('\n');
@@ -220,14 +233,18 @@ export class DeltaSession {
     this.#worktree?.stop();
   }
 
-  /** Attach this session's checkout, and remember the reference for a restart. */
+  /** Attach this session's checkouts, and remember the references for a restart. */
   async #attachFiles(): Promise<void> {
     if (!this.#worktree) return;
     try {
-      const reference = await this.#worktree.attach(this.#file.worktree?.reference);
-      const directory = this.#worktree.directory;
-      if (reference === null || directory === null) return;
-      this.#file.worktree = { reference, directory };
+      const outcomes = await this.#worktree.attach(this.#file.worktrees ?? []);
+      const attached = outcomes.flatMap((outcome) =>
+        outcome.reference === null || outcome.directory === null
+          ? []
+          : [{ reference: outcome.reference, directory: outcome.directory }],
+      );
+      if (attached.length === 0) return;
+      this.#file.worktrees = attached;
       this.#options.store.save(this.#file);
     } catch (error) {
       // Attaching is best-effort, but a failure must be visible rather than swallowed by a promise
@@ -236,10 +253,17 @@ export class DeltaSession {
     }
   }
 
-  #describeFiles(): string {
-    if (!this.#worktree || this.#options.files === 'off') return 'off';
-    const reference = this.#worktree.reference ?? this.#file.worktree?.reference;
-    return reference === undefined ? this.#worktree.state : `${this.#worktree.state} (${reference})`;
+  /** One line per checkout: its state, its reference, where it is, and why it is not attached. */
+  #describeFiles(): string[] {
+    if (!this.#worktree || this.#options.files === 'off') return ['off'];
+    const outcomes = this.#worktree.outcomes;
+    if (outcomes.length === 0) return ['attaching'];
+    return outcomes.map((outcome) => {
+      const reference = outcome.reference === null ? '' : ` (${outcome.reference})`;
+      const where = outcome.directory ?? outcome.requested;
+      const reason = outcome.reason === undefined ? '' : `: ${outcome.reason}`;
+      return `${outcome.state}${reference} ${where}${reason}`;
+    });
   }
 
   /** Delta ends a turn when someone takes it over; stop the local turn to match. */
@@ -247,6 +271,8 @@ export class DeltaSession {
     if (process.env['AGY_DELTA_DEBUG'] !== undefined) {
       this.#options.log?.(`watch ${JSON.stringify(event).slice(0, 240)}`);
     }
+    // An event arriving means the watch stream is alive again.
+    this.#unavailable = null;
     if (event.type !== 'producer.turn' || event['status'] !== 'superseded') return;
     const sequence = typeof event['sequence'] === 'number' ? event['sequence'] : undefined;
     const current = this.recorder.turnSequence;

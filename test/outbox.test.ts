@@ -72,6 +72,57 @@ const recorded = (sequence: number, nextSequence: number): Receipt => ({
 const agentMessage = (text: string) =>
   ({ sessionUpdate: 'agent_message' as const, messageId: 'm1', content: [{ type: 'text' as const, text }] });
 
+test('an unreachable Delta is reported, and the next acknowledgement clears it', async () => {
+  const store = new FakeStore();
+  const channels: Array<{ channel: FakeChannel; handlers: Handlers }> = [];
+  const events: string[] = [];
+  const outbox = new Outbox({
+    store,
+    attach: (handlers) => {
+      const channel = new FakeChannel();
+      channels.push({ channel, handlers });
+      return channel;
+    },
+    schedule: (run) => {
+      queueMicrotask(run);
+      return null;
+    },
+    onUnavailable: (reason) => events.push(`unavailable ${reason}`),
+    onAvailable: () => events.push('available'),
+  });
+  outbox.append(agentMessage('a'), { kind: 'none' });
+  channels[0]?.handlers.onReceipt({
+    error: { code: 'app_unavailable', retryable: true, message: 'cannot contact Delta app' },
+  });
+  assert.deepEqual(events, ['unavailable app_unavailable']);
+  await new Promise((resolve) => setImmediate(resolve));
+  channels.at(-1)?.handlers.onReceipt(recorded(1, 2));
+  assert.deepEqual(events, ['unavailable app_unavailable', 'available']);
+  assert.equal(outbox.pending, 0);
+});
+
+test('an ordinary retryable failure is not reported as Delta being unavailable', async () => {
+  const store = new FakeStore();
+  const channels: Array<{ channel: FakeChannel; handlers: Handlers }> = [];
+  const events: string[] = [];
+  const outbox = new Outbox({
+    store,
+    attach: (handlers) => {
+      const channel = new FakeChannel();
+      channels.push({ channel, handlers });
+      return channel;
+    },
+    schedule: (run) => {
+      queueMicrotask(run);
+      return null;
+    },
+    onUnavailable: (reason) => events.push(reason),
+  });
+  outbox.append(agentMessage('a'), { kind: 'none' });
+  channels[0]?.handlers.onReceipt({ error: { code: 'busy', retryable: true, message: 'try again' } });
+  assert.deepEqual(events, []);
+});
+
 test('assigns sequences from 1 and sends each record once', () => {
   const { outbox, channels } = harness();
   assert.equal(outbox.append(agentMessage('a'), { kind: 'none' }), 1);

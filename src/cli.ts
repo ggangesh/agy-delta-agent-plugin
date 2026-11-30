@@ -23,6 +23,8 @@ interface AcpOptions {
   visibility?: 'private' | 'organization';
   agyCommand?: string;
   files: 'auto' | 'off';
+  /** Extra checkouts to share with every session's thread. */
+  checkouts: string[];
 }
 
 const HELP = `agy-delta — record Antigravity (agy) sessions in Delta threads
@@ -40,6 +42,8 @@ Options for \`acp\`:
   --visibility MODE          private or organization (default: private)
   --files MODE               auto attaches this checkout's files to the thread (default),
                              off records the conversation only
+  --checkout DIR             also share this checkout (repeat for a workspace of several
+                             repositories); the session's own folder is always shared
   --agy-command PATH         the agy binary (default: agy)
 
 In an ACP editor, add this as an agent server and run it instead of \`agy acp\`:
@@ -55,6 +59,7 @@ const parseAcpOptions = (argv: string[]): AcpOptions => {
     source: process.env['AGY_DELTA_SOURCE'] ?? DEFAULT_SOURCE,
     producerName: process.env['AGY_DELTA_PRODUCER_NAME'] ?? DEFAULT_PRODUCER_NAME,
     files: process.env['AGY_DELTA_FILES'] === 'off' ? 'off' : 'auto',
+    checkouts: [],
   };
   const organization = process.env['AGY_DELTA_ORGANIZATION'];
   if (organization !== undefined) options.organization = organization;
@@ -96,6 +101,9 @@ const parseAcpOptions = (argv: string[]): AcpOptions => {
         options.files = files;
         break;
       }
+      case '--checkout':
+        options.checkouts.push(take('--checkout'));
+        break;
       case '--help':
       case '-h':
         console.log(HELP);
@@ -120,6 +128,7 @@ async function runAcp(options: AcpOptions): Promise<number> {
     output: process.stdout,
     cwd: options.cwd,
     ...(options.agyCommand === undefined ? {} : { agyCommand: options.agyCommand }),
+    ...(options.checkouts.length === 0 ? {} : { checkouts: options.checkouts }),
     openDeltaSession: (agySessionId, hooks) =>
       DeltaSession.open({
         delta,
@@ -128,7 +137,7 @@ async function runAcp(options: AcpOptions): Promise<number> {
         producerName: options.producerName,
         externalId: agySessionId,
         onSuperseded: hooks.onSuperseded,
-        checkoutDirectory: hooks.checkoutDirectory,
+        checkoutDirectories: hooks.checkoutDirectories,
         ...(hooks.model === undefined ? {} : { model: hooks.model }),
         files: options.files,
         ...(options.organization === undefined ? {} : { organization: options.organization }),

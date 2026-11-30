@@ -26,9 +26,15 @@ TypeScript ground work (**D3**), and the runtime investigation behind choosing N
 - [x] `/delta status` reports the model Antigravity chose, including mid-session switches (`PLAN.md` F27).
 - [x] Publishable package: `dist/` build (an npm install cannot run the TypeScript sources, F28),
   `LICENSE`, and a test that keeps `src/version.ts` equal to `package.json`.
+- [x] Upstream-issue pass (delta-claude #45, #46, #37, #52, #25): a mount failure now keeps its reason
+  for `/delta status`, a mount that exits fails fast instead of waiting 20 s, the watcher backs off and
+  reports `delta unavailable`, `PATH` uses the platform separator, a stale worktree reference is
+  replaced, and `--checkout` shares several repositories (`PLAN.md` §2b, F29–F31).
 - [x] Published to npm as `agy-delta@0.1.0` — the artifact an editor installs and a registry entry
   would point at. Verified by packing from the registry, installing into a temporary prefix, and
   running `version`, `doctor` and an `initialize` handshake.
+- [ ] Publish `0.2.0` (mount failure reasons, watcher backoff, `--checkout`) and re-run the registry's
+  two checks before filing the entry, which now pins that version.
 - [x] Repository is public, so the `LICENSE` blob a registry entry cites as `license_url` resolves.
 - [ ] Still needed for the ACP Registry: proxy support on their side. The auth check launches the
   agent in a sandbox with no `agy`, so a proxy entry cannot pass. Proposal drafted, not filed.

@@ -15,9 +15,10 @@ uv run --with jsonschema .github/workflows/build_registry.py
 uv run --with jsonschema python3 .github/workflows/verify_agents.py --auth-check --agent agy-delta
 ```
 
-The build prints `Added agent: agy-delta v0.1.0`; the auth check prints
+The build prints `Added agent: agy-delta v0.1.0` and the auth check prints
 `Auth OK: oauth-personal(agent), oauth-business(agent), gemini-api-key(agent), agent-platform(agent)`
-— the methods `agy acp` advertises, forwarded unchanged.
+— the methods `agy acp` advertises, forwarded unchanged. Those runs were made against 0.1.0; the entry
+now pins `agy-delta@0.2.0`, so publish that version before filing and re-run both commands.
 
 ## Why it is not filed yet
 

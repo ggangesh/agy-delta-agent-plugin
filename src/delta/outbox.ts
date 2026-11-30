@@ -1,5 +1,6 @@
 import type { DeltaRecord, DeltaUpdate, Receipt } from './records.ts';
 import type { AppendChannelLike } from './cli.ts';
+import { deltaUnavailableReason } from './errors.ts';
 import type { RecordSink, TurnWrite } from '../translate/updates.ts';
 
 export interface OutboxSnapshot {
@@ -24,6 +25,10 @@ export interface OutboxOptions {
   /** Injected in tests so retries are synchronous. */
   schedule?: (run: () => void, delayMs: number) => unknown;
   cancelScheduled?: (handle: unknown) => void;
+  /** Delta said it is unreachable or refusing connections; `reason` is the phrase it used. */
+  onUnavailable?(reason: string): void;
+  /** A record was acknowledged, so Delta is reachable again. */
+  onAvailable?(): void;
 }
 
 const DEFAULT_RETRY_DELAYS = [250, 1_000, 2_500, 5_000];
@@ -53,6 +58,8 @@ export class Outbox implements RecordSink {
   readonly #schedule: (run: () => void, delayMs: number) => unknown;
   readonly #cancelScheduled: (handle: unknown) => void;
   readonly #drainTimeoutMs: number;
+  readonly #onUnavailable: (reason: string) => void;
+  readonly #onAvailable: () => void;
   readonly #queue: DeltaRecord[] = [];
   readonly #discarded: DeltaRecord[] = [];
   readonly #sent = new Set<number>();
@@ -71,6 +78,8 @@ export class Outbox implements RecordSink {
     this.#schedule = options.schedule ?? ((run, delayMs) => setTimeout(run, delayMs));
     this.#cancelScheduled = options.cancelScheduled ?? ((handle) => clearTimeout(handle as NodeJS.Timeout));
     this.#drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT;
+    this.#onUnavailable = options.onUnavailable ?? (() => {});
+    this.#onAvailable = options.onAvailable ?? (() => {});
     const snapshot = this.#store.load();
     if (snapshot) {
       this.#nextSequence = snapshot.nextSequence;
@@ -201,6 +210,7 @@ export class Outbox implements RecordSink {
       this.#nextSequence = Math.max(this.#nextSequence, receipt.next_sequence);
     }
     this.#retryAttempt = 0;
+    this.#onAvailable();
     this.#persist();
   }
 
@@ -209,6 +219,8 @@ export class Outbox implements RecordSink {
     const retryable = error.retryable === true;
     if (retryable) {
       this.#log(`append failed (retryable ${error.code}): ${error.message ?? ''}`);
+      const reason = deltaUnavailableReason(`${error.code} ${error.message ?? ''}`);
+      if (reason !== null) this.#onUnavailable(reason);
       // Delta says how long to wait; only fall back to our own backoff when it does not.
       const after = error.retry_after_ms;
       this.#retryLater(typeof after === 'number' && after >= 0 ? after : undefined);

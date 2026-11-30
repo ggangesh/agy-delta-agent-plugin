@@ -11,9 +11,11 @@ export interface ProxyOptions {
   cwd: string;
   agyCommand?: string;
   agyArgs?: string[];
+  /** Extra folders to share as checkouts, on top of each session's `cwd`. */
+  checkouts?: string[];
   openDeltaSession(
     agySessionId: string,
-    hooks: { onSuperseded(turnSequence: number): void; checkoutDirectory: string; model?: string },
+    hooks: { onSuperseded(turnSequence: number): void; checkoutDirectories: string[]; model?: string },
   ): Promise<DeltaSession>;
   log?: (message: string) => void;
 }
@@ -141,7 +143,7 @@ export class Proxy {
     try {
       const session = await this.#options.openDeltaSession(sessionId, {
         onSuperseded: () => this.#agy.cancel(sessionId),
-        checkoutDirectory: cwd,
+        checkoutDirectories: [cwd, ...(this.#options.checkouts ?? [])],
         ...(modelOf(result) === undefined ? {} : { model: modelOf(result)! }),
       });
       this.#sessions.set(sessionId, session);
@@ -195,7 +197,7 @@ export class Proxy {
           sessionId,
           await this.#options.openDeltaSession(sessionId, {
             onSuperseded: () => this.#agy.cancel(sessionId),
-            checkoutDirectory: cwd,
+            checkoutDirectories: [cwd, ...(this.#options.checkouts ?? [])],
           }),
         );
       }

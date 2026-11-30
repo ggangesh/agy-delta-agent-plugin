@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 
 /**
  * Where the tools this process runs are actually installed, in the order they are usually found.
@@ -20,11 +20,14 @@ const INSTALL_LOCATIONS = [
  * The environment for every child process: ours, with the install locations appended to `PATH`.
  *
  * Appended, not prepended, so a tool the user deliberately put earlier in `PATH` still wins.
+ *
+ * Split on `path.delimiter`, not `:`. On Windows the separator is `;`, and splitting a
+ * `C:\Program Files\...` entry on colons would leave a broken `PATH` behind.
  */
 export const childEnvironment = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv => {
-  const parts = (base['PATH'] ?? '').split(':').filter((entry) => entry.length > 0);
+  const parts = (base['PATH'] ?? '').split(delimiter).filter((entry) => entry.length > 0);
   for (const directory of INSTALL_LOCATIONS) {
     if (!parts.includes(directory)) parts.push(directory);
   }
-  return { ...base, PATH: parts.join(':') };
+  return { ...base, PATH: parts.join(delimiter) };
 };

@@ -12,12 +12,35 @@ export interface SessionFile {
   url?: string;
   organization?: string;
   visibility: 'private' | 'organization';
-  /** The checkout this session attached to the thread, once one is mounted. */
+  /** The checkouts this session attached to the thread, once mounted. */
+  worktrees?: Array<{ reference: string; directory: string }>;
+  /** @deprecated 0.1.0 wrote a single checkout here; still read so old state resumes with its files. */
   worktree?: { reference: string; directory: string };
   outbox: OutboxSnapshot;
 }
 
 const EMPTY_OUTBOX: OutboxSnapshot = { nextSequence: 1, queue: [], discarded: [] };
+
+const isWorktreeReference = (value: unknown): value is { reference: string; directory: string } => {
+  const entry = value as { reference?: unknown; directory?: unknown } | null | undefined;
+  return typeof entry?.reference === 'string' && typeof entry?.directory === 'string';
+};
+
+/**
+ * The checkouts saved for this session.
+ *
+ * 0.1.0 wrote one under `worktree`; both shapes are read so a state file written by either version
+ * resumes with its files instead of attaching a second worktree to the same thread.
+ */
+const normalizeWorktrees = (worktrees: unknown, legacy: unknown): Array<{ reference: string; directory: string }> => {
+  if (Array.isArray(worktrees)) {
+    const list = worktrees
+      .filter(isWorktreeReference)
+      .map((entry) => ({ reference: entry.reference, directory: entry.directory }));
+    if (list.length > 0) return list;
+  }
+  return isWorktreeReference(legacy) ? [{ reference: legacy.reference, directory: legacy.directory }] : [];
+};
 
 const sanitize = (value: string): string => value.replace(/[^A-Za-z0-9._-]/g, '_');
 
@@ -81,10 +104,10 @@ export class SessionStore {
       externalId: parsed.externalId ?? externalId,
       threadId: parsed.threadId,
       ...(parsed.url === undefined ? {} : { url: parsed.url }),
-      ...(parsed.organization === undefined ? {} : { organization: parsed.organization }),
-      ...(typeof parsed.worktree?.reference === 'string' && typeof parsed.worktree?.directory === 'string'
-        ? { worktree: { reference: parsed.worktree.reference, directory: parsed.worktree.directory } }
-        : {}),
+      ...(typeof parsed.organization === 'string' ? { organization: parsed.organization } : {}),
+      ...(normalizeWorktrees(parsed.worktrees, parsed.worktree).length === 0
+        ? {}
+        : { worktrees: normalizeWorktrees(parsed.worktrees, parsed.worktree) }),
       visibility: parsed.visibility === 'organization' ? 'organization' : 'private',
       outbox: normalizeSnapshot(parsed.outbox),
     };
